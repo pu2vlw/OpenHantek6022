@@ -5,12 +5,14 @@
 #include <QElapsedTimer>
 #include <QLineEdit>
 #include <QList>
+#include <QPointer>
 #include <QMainWindow>
 #include <memory>
 
 #include "scopesettings.h"
 #include "usb/devicereconnectionsupervisor.h"
 
+class QShortcut;
 class SpectrumGenerator;
 class HantekDsoControl;
 class DsoSettings;
@@ -46,6 +48,7 @@ class MainWindow : public QMainWindow {
 
   protected:
     void closeEvent( QCloseEvent *event ) override;
+    void changeEvent( QEvent *event ) override;
 
   private:
     Ui::MainWindow *ui;
@@ -68,6 +71,15 @@ class MainWindow : public QMainWindow {
 
     bool openDocument( QString docName );
     void setDeviceCommandUiEnabled( bool enabled );
+
+    // Fullscreen: show only the scope screen, hide menu, toolbars, docks and status bar
+    void setFullscreen( bool enable );
+    void saveWindowLayout(); ///< store window geometry and dock state (the windowed ones while in fullscreen)
+    bool fullscreenWasMaximized = false;
+    QByteArray geometryBeforeFullscreen;
+    QByteArray stateBeforeFullscreen;
+    QList< QPointer< QWidget > > hiddenByFullscreen;
+    QShortcut *escapeShortcut = nullptr;
 
     QList< QWidget * > deviceCommandWidgets;
     QList< QAction * > deviceCommandActions;

@@ -30,6 +30,11 @@
 #include <QPalette>
 #include <QPrintDialog>
 #include <QPrinter>
+#include <QShortcut>
+#include <QDockWidget>
+#include <QMenuBar>
+#include <QStatusBar>
+#include <QToolBar>
 #include <QTimer>
 #include <QValidator>
 
@@ -431,8 +436,7 @@ MainWindow::MainWindow( HantekDsoControl *dsoControl, DsoSettings *settings, Exp
     } );
 
     connect( ui->actionSave, &QAction::triggered, this, [ this ]() {
-        dsoSettings->mainWindowGeometry = saveGeometry();
-        dsoSettings->mainWindowState = saveState();
+        saveWindowLayout();
         dsoSettings->save();
     } );
 
@@ -443,16 +447,14 @@ MainWindow::MainWindow( HantekDsoControl *dsoControl, DsoSettings *settings, Exp
             return;
         if ( !configFileName.endsWith( ".conf" ) )
             configFileName.append( ".conf" );
-        dsoSettings->mainWindowGeometry = saveGeometry();
-        dsoSettings->mainWindowState = saveState();
+        saveWindowLayout();
         dsoSettings->saveToFile( configFileName );
     } );
 
     connect( ui->actionExit, &QAction::triggered, this, &QWidget::close );
 
     connect( ui->actionSettings, &QAction::triggered, this, [ this ]() {
-        dsoSettings->mainWindowGeometry = saveGeometry();
-        dsoSettings->mainWindowState = saveState();
+        saveWindowLayout();
 
         DsoConfigDialog *configDialog = new DsoConfigDialog( dsoSettings, this );
         configDialog->setModal( true );
@@ -491,6 +493,15 @@ MainWindow::MainWindow( HantekDsoControl *dsoControl, DsoSettings *settings, Exp
         dsoWidget->updateZoom( enabled );
     } );
     ui->actionZoom->setChecked( dsoSettings->view.zoom );
+
+    // Fullscreen (F11 or View menu), Esc leaves it. The action is also added to the window itself,
+    // so its shortcut keeps working while the menu bar is hidden.
+    addAction( ui->actionFullscreen );
+    ui->actionFullscreen->setStatusTip( tr( "Show only the scope screen" ) );
+    escapeShortcut = new QShortcut( Qt::Key_Escape, this );
+    escapeShortcut->setEnabled( false );
+    connect( escapeShortcut, &QShortcut::activated, this, [ this ]() { ui->actionFullscreen->setChecked( false ); } );
+    connect( ui->actionFullscreen, &QAction::toggled, this, &MainWindow::setFullscreen );
 
     connect( ui->actionMeasure, &QAction::toggled, this, [ this ]( bool enabled ) {
         dsoSettings->view.cursorsVisible = enabled;
@@ -752,14 +763,80 @@ bool MainWindow::openDocument( QString docName ) {
 }
 
 
+/// \brief Switch between normal window and fullscreen showing only the scope screen.
+void MainWindow::setFullscreen( bool enable ) {
+    if ( enable == isFullScreen() )
+        return;
+    if ( enable ) {
+        // remember the normal layout, it is what gets saved to the settings
+        geometryBeforeFullscreen = saveGeometry();
+        stateBeforeFullscreen = saveState();
+        fullscreenWasMaximized = isMaximized();
+        hiddenByFullscreen.clear();
+        QList< QWidget * > bars;
+        bars << menuBar() << statusBar();
+        for ( QToolBar *toolBar : findChildren< QToolBar * >() )
+            bars << toolBar;
+        for ( QDockWidget *dock : findChildren< QDockWidget * >() )
+            bars << dock;
+        for ( QWidget *w : bars ) {
+            if ( w->isVisibleTo( this ) ) {
+                hiddenByFullscreen << w;
+                w->hide();
+            }
+        }
+        showFullScreen();
+    } else {
+        for ( const QPointer< QWidget > &w : hiddenByFullscreen )
+            if ( w )
+                w->show();
+        hiddenByFullscreen.clear();
+        if ( fullscreenWasMaximized )
+            showMaximized();
+        else
+            showNormal();
+    }
+    escapeShortcut->setEnabled( enable );
+}
+
+
+/// \brief Keep the fullscreen action in sync if the window manager changes the state.
+void MainWindow::changeEvent( QEvent *event ) {
+    QMainWindow::changeEvent( event );
+    if ( event->type() == QEvent::WindowStateChange && ui && escapeShortcut && ui->actionFullscreen->isChecked() != isFullScreen() ) {
+        QSignalBlocker blocker( ui->actionFullscreen );
+        ui->actionFullscreen->setChecked( isFullScreen() );
+        if ( !isFullScreen() ) {
+            for ( const QPointer< QWidget > &w : hiddenByFullscreen )
+                if ( w )
+                    w->show();
+            hiddenByFullscreen.clear();
+        }
+        escapeShortcut->setEnabled( isFullScreen() );
+    }
+}
+
+
+/// \brief Store geometry and dock state in the settings. In fullscreen the layout from before is used,
+/// so the program never starts with hidden docks or in fullscreen.
+void MainWindow::saveWindowLayout() {
+    if ( isFullScreen() ) {
+        dsoSettings->mainWindowGeometry = geometryBeforeFullscreen;
+        dsoSettings->mainWindowState = stateBeforeFullscreen;
+    } else {
+        dsoSettings->mainWindowGeometry = saveGeometry();
+        dsoSettings->mainWindowState = saveState();
+    }
+}
+
+
 /// \brief Save the settings before exiting.
 /// \param event The close event that should be handled.
 void MainWindow::closeEvent( QCloseEvent *event ) {
     if ( dsoSettings->scope.verboseLevel > 2 )
         qDebug() << "  MainWindow::closeEvent()";
     if ( dsoSettings->alwaysSave ) {
-        dsoSettings->mainWindowGeometry = saveGeometry();
-        dsoSettings->mainWindowState = saveState();
+        saveWindowLayout();
         dsoSettings->save();
     }
     QMainWindow::closeEvent( event );
