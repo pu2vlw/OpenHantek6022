@@ -39,6 +39,8 @@
 #include <QValidator>
 
 #include "OH_VERSION.h"
+#include "capture/eventcapture.h"
+#include "capture/screenrecorder.h"
 
 MainWindow::MainWindow( HantekDsoControl *dsoControl, DsoSettings *settings, ExporterRegistry *exporterRegistry, QWidget *parent )
     : QMainWindow( parent ), ui( new Ui::MainWindow ), dsoSettings( settings ), exporterRegistry( exporterRegistry ) {
@@ -141,6 +143,7 @@ MainWindow::MainWindow( HantekDsoControl *dsoControl, DsoSettings *settings, Exp
                               .arg( QString::fromStdString( VERSION ), dsoControl->getModel()->name )
                               .arg( dsoControl->getDevice()->getFwVersion(), 4, 16, QChar( '0' ) )
                         : tr( "OpenHantek6022 (%1) - " ).arg( QString::fromStdString( VERSION ) ) + tr( "Demo Mode" ) );
+    baseWindowTitle = windowTitle();
 
 #if ( QT_VERSION >= QT_VERSION_CHECK( 5, 6, 0 ) )
     setDockOptions( dockOptions() | QMainWindow::GroupedDragging );
@@ -232,6 +235,9 @@ MainWindow::MainWindow( HantekDsoControl *dsoControl, DsoSettings *settings, Exp
         restoreGeometry( dsoSettings->mainWindowGeometry );
     if ( !dsoSettings->mainWindowState.isEmpty() )
         restoreState( dsoSettings->mainWindowState );
+
+    hwChannels = int( spec->channels );
+    setupCaptureFeatures();
 
     deviceCommandWidgets = { voltageDock, horizontalDock, triggerDock, spectrumDock, dsoWidget };
     deviceCommandActions = { ui->actionOpen, ui->actionSampling, ui->actionRefresh, ui->actionCalibrateOffset,
@@ -575,6 +581,91 @@ void MainWindow::showNewData( std::shared_ptr< PPresult > newData ) {
     if ( dsoSettings->scope.verboseLevel > 5 )
         qDebug() << "     MainWindow::showNewData()" << newData->tag;
     dsoWidget->showNew( newData );
+    if ( eventCapture )
+        eventCapture->process( newData );
+}
+
+
+/// \brief Add "Record GIF" (Export menu) and "Event capture .." (Oscilloscope menu).
+void MainWindow::setupCaptureFeatures() {
+    recorder = new ScreenRecorder( this );
+    eventCapture = new EventCapture( dsoSettings, dsoWidget, this );
+
+    recordAction = new QAction( tr( "Record &GIF" ), this );
+    recordAction->setCheckable( true );
+    recordAction->setShortcut( QKeySequence( "Ctrl+G" ) );
+    recordAction->setToolTip( tr( "Record the scope screen into an animated GIF file (Ctrl+G to start/stop)" ) );
+    addAction( recordAction ); // keeps the shortcut working while the menu is hidden (fullscreen)
+    ui->menuExport->addSeparator();
+    ui->menuExport->addAction( recordAction );
+
+    connect( recordAction, &QAction::toggled, this, [ this ]( bool on ) {
+        if ( !on ) {
+            recorder->stop();
+            return;
+        }
+        QString fileName = QDir( lastSaveAsDir ).absoluteFilePath( QDateTime::currentDateTime().toString( "yyyyMMdd_hhmmss" ) + ".gif" );
+        QFileDialog fileDialog( this, tr( "Record GIF" ), fileName, tr( "Animated GIF (*.gif)" ) );
+        fileDialog.setOption( QFileDialog::DontUseNativeDialog );
+        fileDialog.setAcceptMode( QFileDialog::AcceptSave );
+        fileDialog.setDefaultSuffix( "gif" );
+        if ( fileDialog.exec() != QDialog::Accepted || !recorder->start( dsoWidget, fileDialog.selectedFiles().first() ) ) {
+            if ( fileDialog.result() == QDialog::Accepted )
+                QMessageBox::critical( this, QCoreApplication::applicationName(), tr( "Cannot write GIF file" ) );
+            QSignalBlocker blocker( recordAction );
+            recordAction->setChecked( false );
+            return;
+        }
+        lastSaveAsDir = fileDialog.directory().absolutePath();
+        updateWindowTitle();
+    } );
+    connect( recorder, &ScreenRecorder::frameAdded, this, [ this ]( int frames, qint64 bytes ) {
+        if ( frames % 8 == 0 )
+            statusBar()->showMessage( tr( "Recording GIF: %1 frames, %2 MB" ).arg( frames ).arg( bytes / 1048576.0, 0, 'f', 1 ) );
+    } );
+    connect( recorder, &ScreenRecorder::finished, this, [ this ]( const QString &fileName, bool ok, int frames ) {
+        QSignalBlocker blocker( recordAction );
+        recordAction->setChecked( false );
+        updateWindowTitle();
+        if ( ok )
+            statusBar()->showMessage( tr( "GIF saved: %1 (%2 frames)" ).arg( QDir::toNativeSeparators( fileName ) ).arg( frames ), 10000 );
+        else
+            QMessageBox::critical( this, QCoreApplication::applicationName(), tr( "Write error\n%1" ).arg( fileName ) );
+    } );
+
+    auto *eventAction = new QAction( tr( "&Event capture .." ), this );
+    eventAction->setToolTip( tr( "Save waveform and screen automatically when a measurement condition is met" ) );
+    ui->menuOscilloscope->addSeparator();
+    ui->menuOscilloscope->addAction( eventAction );
+    connect( eventAction, &QAction::triggered, this, [ this ]() {
+        EventCaptureDialog dialog( eventCapture, hwChannels, this );
+        dialog.exec();
+    } );
+    connect( eventCapture, &EventCapture::enabledChanged, this, [ this ]( bool enabled ) {
+        updateWindowTitle();
+        if ( !enabled )
+            statusBar()->showMessage( tr( "Event capture stopped after %1 captures" ).arg( eventCapture->captureCount() ), 10000 );
+    } );
+    connect( eventCapture, &EventCapture::captured, this, [ this ]( const QString &baseName, int count ) {
+        statusBar()->showMessage( tr( "Event capture %1/%2: %3" )
+                                      .arg( count )
+                                      .arg( eventCapture->settings.maxCaptures )
+                                      .arg( QDir::toNativeSeparators( baseName ) ),
+                                  10000 );
+    } );
+    connect( eventCapture, &EventCapture::error, this, [ this ]( const QString &message ) {
+        QMessageBox::critical( this, QCoreApplication::applicationName(), message );
+    } );
+}
+
+
+void MainWindow::updateWindowTitle() {
+    QString title = baseWindowTitle;
+    if ( recorder && recorder->isRecording() )
+        title += tr( "  [REC]" );
+    if ( eventCapture && eventCapture->settings.enabled )
+        title += tr( "  [event capture on]" );
+    setWindowTitle( title );
 }
 
 
@@ -835,6 +926,8 @@ void MainWindow::saveWindowLayout() {
 void MainWindow::closeEvent( QCloseEvent *event ) {
     if ( dsoSettings->scope.verboseLevel > 2 )
         qDebug() << "  MainWindow::closeEvent()";
+    if ( recorder )
+        recorder->stop(); // finish the GIF file
     if ( dsoSettings->alwaysSave ) {
         saveWindowLayout();
         dsoSettings->save();

@@ -13,6 +13,8 @@
 #include "usb/devicereconnectionsupervisor.h"
 
 class QShortcut;
+class ScreenRecorder;
+class EventCapture;
 class SpectrumGenerator;
 class HantekDsoControl;
 class DsoSettings;
@@ -80,6 +82,15 @@ class MainWindow : public QMainWindow {
     QByteArray stateBeforeFullscreen;
     QList< QPointer< QWidget > > hiddenByFullscreen;
     QShortcut *escapeShortcut = nullptr;
+
+    // Screen recording (GIF) and automatic capture on events
+    ScreenRecorder *recorder = nullptr;
+    EventCapture *eventCapture = nullptr;
+    QAction *recordAction = nullptr;
+    QString baseWindowTitle;
+    int hwChannels = 2;
+    void setupCaptureFeatures();
+    void updateWindowTitle();
 
     QList< QWidget * > deviceCommandWidgets;
     QList< QAction * > deviceCommandActions;
